@@ -66,73 +66,107 @@ uninstall() {
     exit 0
 }
 
+# True if WineHQ publishes a repo for this family/suite pair
+winehq_has_suite() {
+    curl -fsIo /dev/null \
+        "https://dl.winehq.org/wine-builds/$1/dists/$2/winehq-$2.sources"
+}
+
 setup_wine_apt() {
-    local family=$1 suite=$2
+    local family=$1 suite="" candidate
+    shift
+
+    # apt distros may lack these on a minimal install
+    local deps=()
+    command -v curl >/dev/null || deps+=(curl)
+    command -v gpg  >/dev/null || deps+=(gnupg)
+    if (( ${#deps[@]} )); then
+        sudo apt update
+        sudo apt install -y "${deps[@]}"
+    fi
+
+    # First candidate codename WineHQ actually hosts wins; derivatives
+    # (Mint, Pop!_OS, ...) resolve via their Ubuntu/Debian base codename
+    for candidate in "$@"; do
+        [[ -n $candidate ]] || continue
+        if winehq_has_suite "$family" "$candidate"; then
+            suite=$candidate
+            break
+        fi
+    done
+    [[ -n $suite ]] || die "no WineHQ repo found for this $family release. Install Wine yourself, then rerun with --skip-wine"
+    info "Using WineHQ $family/$suite repository"
+
     sudo dpkg --add-architecture i386
     sudo mkdir -pm755 /etc/apt/keyrings
-    wget -qO- https://dl.winehq.org/wine-builds/winehq.key \
+    curl -fsSL https://dl.winehq.org/wine-builds/winehq.key \
         | sudo gpg --dearmor --yes -o /etc/apt/keyrings/winehq-archive.key
-    sudo wget -NP /etc/apt/sources.list.d/ \
+    # Drop repos from a previous release so they don't fight the new one
+    sudo rm -f /etc/apt/sources.list.d/winehq-*.sources
+    sudo curl -fsSL -o "/etc/apt/sources.list.d/winehq-$suite.sources" \
         "https://dl.winehq.org/wine-builds/$family/dists/$suite/winehq-$suite.sources"
     sudo apt update
-    sudo apt install --install-recommends -y "winehq-$WINE_BRANCH"
+    sudo apt install --install-recommends -y "winehq-$WINE_BRANCH" icoutils
 }
 
 setup_wine_dnf() {
-    local v=${VERSION_ID%%.*} repo
+    local v repo url
+    v=${VERSION_ID:-43}; v=${v%%.*}
     if   (( v >= 43 )); then repo=43
     elif (( v >= 42 )); then repo=42
     else                     repo=41
     fi
-    sudo dnf -y config-manager addrepo --overwrite \
-        --from-repofile="https://dl.winehq.org/wine-builds/fedora/$repo/winehq.repo"
-    sudo dnf install -y "winehq-$WINE_BRANCH" wine-mono
+    url="https://dl.winehq.org/wine-builds/fedora/$repo/winehq.repo"
+    if ! sudo dnf -y config-manager addrepo --overwrite --from-repofile="$url" 2>/dev/null; then
+        sudo dnf -y config-manager --add-repo "$url"   # dnf4 syntax
+    fi
+    sudo dnf install -y "winehq-$WINE_BRANCH" wine-mono icoutils
 }
 
 setup_wine() {
-    . /etc/os-release
+    . "${MT5LINUX_OS_RELEASE:-/etc/os-release}"
     info "Detected: ${NAME:-unknown} ${VERSION_ID:-}"
 
+    # Match on ID or ID_LIKE so derivatives take their base distro's path;
+    # ubuntu must precede debian (Ubuntu and Mint carry ID_LIKE=debian too)
     case "${ID:-} ${ID_LIKE:-}" in
         *arch*)
-            sudo pacman -S --needed --noconfirm wine wine-mono wine-gecko
+            sudo pacman -S --needed --noconfirm wine wine-mono wine-gecko icoutils
             ;;
         *fedora*)
             setup_wine_dnf
             ;;
+        *suse*)
+            sudo zypper --non-interactive install wine icoutils
+            ;;
+        *ubuntu*)
+            setup_wine_apt ubuntu "${UBUNTU_CODENAME:-}" "${VERSION_CODENAME:-}" noble
+            ;;
+        *debian*)
+            setup_wine_apt debian "${VERSION_CODENAME:-}" trixie bookworm
+            ;;
         *)
-            local v suite
-            case "${ID:-}" in
-                ubuntu)
-                    v=${VERSION_ID/./}   # 25.04 -> 2504
-                    if   (( v >= 2510 )); then suite=questing
-                    elif (( v >= 2504 )); then suite=plucky
-                    elif (( v >= 2400 )); then suite=noble
-                    elif (( v >= 2200 )); then suite=jammy
-                    elif (( v >= 2000 )); then suite=focal
-                    else                       suite=bionic
-                    fi
-                    setup_wine_apt ubuntu "$suite"
-                    ;;
-                linuxmint)
-                    v=${VERSION_ID%%.*}
-                    if   (( v >= 22 )); then suite=noble
-                    elif (( v >= 21 )); then suite=jammy
-                    else                     suite=focal
-                    fi
-                    setup_wine_apt ubuntu "$suite"
-                    ;;
-                debian)
-                    v=${VERSION_ID%%.*}
-                    if (( v >= 13 )); then suite=trixie; else suite=bookworm; fi
-                    setup_wine_apt debian "$suite"
-                    ;;
-                *)
-                    die "unsupported distro: ${NAME:-unknown}. Install Wine yourself, then rerun with --skip-wine"
-                    ;;
-            esac
+            die "unsupported distro: ${NAME:-unknown}. Install Wine yourself, then rerun with --skip-wine"
             ;;
     esac
+}
+
+# Best-effort: icon extraction for the menu entry needs wrestool/icotool.
+# Runs even when Wine setup is skipped; failure only costs the icon.
+ensure_icoutils() {
+    command -v wrestool >/dev/null && return 0
+    info "Installing icoutils (menu entry icon)"
+    if command -v pacman >/dev/null; then
+        sudo pacman -S --needed --noconfirm icoutils
+    elif command -v apt >/dev/null; then
+        sudo apt install -y icoutils
+    elif command -v dnf >/dev/null; then
+        sudo dnf install -y icoutils
+    elif command -v zypper >/dev/null; then
+        sudo zypper --non-interactive install icoutils
+    else
+        return 1
+    fi
 }
 
 fetch() {
@@ -176,8 +210,6 @@ EOF
 
 (( UNINSTALL )) && uninstall
 
-command -v curl >/dev/null || die "curl is required"
-
 if (( SKIP_WINE )); then
     command -v wine >/dev/null || die "wine not found and --skip-wine given"
 elif command -v wine >/dev/null; then
@@ -185,6 +217,9 @@ elif command -v wine >/dev/null; then
 else
     setup_wine
 fi
+
+command -v curl >/dev/null || die "curl is required"
+ensure_icoutils || warn "icoutils unavailable — menu entry will use a generic icon"
 
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT

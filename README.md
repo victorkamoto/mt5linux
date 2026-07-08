@@ -26,10 +26,13 @@ then find **MetaTrader 5** in your application menu.
 
 ## Supported distros
 
-- **Arch Linux** (and derivatives: CachyOS, EndeavourOS, …) — `wine`, `wine-mono`,
-  `wine-gecko` via pacman; enable the `[multilib]` repo first
-- **Ubuntu / Linux Mint / Debian** — WineHQ staging via apt
-- **Fedora** — WineHQ staging via dnf
+- **Arch Linux** (and derivatives: CachyOS, EndeavourOS, Manjaro, …) — `wine`,
+  `wine-mono`, `wine-gecko` via pacman; enable the `[multilib]` repo first
+- **Ubuntu / Linux Mint / Debian** and their derivatives (Pop!\_OS, Zorin,
+  Kali, …) — WineHQ staging via apt; the repo suite is resolved from the
+  base-distro codename and probed against WineHQ before use
+- **Fedora** (and derivatives like Nobara) — WineHQ staging via dnf
+- **openSUSE** — distro `wine` via zypper
 
 Anything else: install Wine your own way, then run `./mt5linux.sh --skip-wine`.
 
@@ -60,8 +63,11 @@ for reference. This rewrite:
 - fails fast (`set -euo pipefail`) and verifies downloads instead of silently
   running a zero-byte "installer" after a failed download
 - downloads into a temp dir instead of littering your cwd with `.exe` files
-- fixes upstream's Ubuntu version ladder (24.10 fell through to the bionic repo)
-- always generates an app menu entry, and offers `--uninstall`
+- replaces upstream's fragile version ladder (Ubuntu 24.10 fell through to the
+  bionic repo) with codename detection probed against WineHQ, which also covers
+  derivatives that upstream rejects
+- always generates an app menu entry with the real MT5 icon (installs
+  `icoutils` for the extraction), and offers `--uninstall`
 
 ## Troubleshooting
 
@@ -69,8 +75,9 @@ for reference. This rewrite:
   On Arch they're preinstalled via `wine-mono`/`wine-gecko`, so no dialogs appear.
 - **Blurry/tiny UI on HiDPI** — `WINEPREFIX=~/.mt5 winecfg`, Graphics tab,
   raise the DPI.
-- **No icon in the menu entry** — install `icoutils` and rerun the script;
-  it regenerates the entry with the extracted icon.
+- **No icon in the menu entry** — the script installs `icoutils` automatically;
+  if that failed (no supported package manager), install it manually and rerun
+  the script to regenerate the entry with the extracted icon.
 
 ## License
 
